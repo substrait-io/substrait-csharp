@@ -46,7 +46,7 @@ NamedTableRead read = new(
     new Substrait.Core.Type.NamedStruct(["value"], TypeFactory.REQUIRED.Struct([TypeFactory.REQUIRED.I64])),
     ["orders"],
     null);
-PlanBuilder builder = new();
+PlanBuilder builder = new(new ExecutionBehavior(VariableEvaluationMode.PerPlan));
 Reference shared = builder.RegisterSubplan(read);
 builder.AddRoot(shared, ["first"]);
 builder.AddRoot(shared, ["second"]);
