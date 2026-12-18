@@ -82,12 +82,14 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
         return this.Equals(obj as Literal);
     }
 
-    private static IType HomogeneousType(IReadOnlyList<Literal> literals, string description, string paramName)
+    private static IType HomogeneousType(IReadOnlyList<Literal> literals, string description, string paramName, TypeAliasTable? aliases)
     {
         var comparer = TypeUtils.ITypeEqualityComparer.Of(ITypeComparison.Strict);
+        IType Resolve(IType type) => aliases is null ? type : aliases.Resolve(type);
+        IType first = Resolve(literals[0].Type);
         for (int index = 1; index < literals.Count; index++)
         {
-            if (!comparer.Equals(literals[index].Type, literals[0].Type))
+            if (!comparer.Equals(Resolve(literals[index].Type), first))
             {
                 throw new ArgumentException($"{description} {index} has type {literals[index].Type}, but {description} 0 has type {literals[0].Type}.", paramName);
             }
@@ -1291,12 +1293,17 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
         /// <param name="values">Values of the list, at least one.</param>
         /// <param name="nullable">Whether the literal type is nullable.</param>
         public ListLiteral(IEnumerable<Literal> values, NullableType nullable)
-            : this(values.ToImmutableList(), nullable)
+            : this(values.ToImmutableList(), nullable, null)
         {
         }
 
-        private ListLiteral(ImmutableList<Literal> values, NullableType nullable)
-            : base(TypeFactory.Of(nullable).List(ElementTypeOf(values)), nullable)
+        internal ListLiteral(IEnumerable<Literal> values, NullableType nullable, TypeAliasTable? aliases)
+            : this(values.ToImmutableList(), nullable, aliases)
+        {
+        }
+
+        private ListLiteral(ImmutableList<Literal> values, NullableType nullable, TypeAliasTable? aliases)
+            : base(TypeFactory.Of(nullable).List(ElementTypeOf(values, aliases)), nullable)
         {
             this.Values = values;
         }
@@ -1324,14 +1331,14 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
             return other is ListLiteral;
         }
 
-        private static IType ElementTypeOf(ImmutableList<Literal> values)
+        private static IType ElementTypeOf(ImmutableList<Literal> values, TypeAliasTable? aliases)
         {
             if (values.Count == 0)
             {
                 throw new ArgumentException("A list literal needs at least one value; use EmptyListLiteral.", nameof(values));
             }
 
-            return HomogeneousType(values, "List value", nameof(values));
+            return HomogeneousType(values, "List value", nameof(values), aliases);
         }
     }
 
@@ -1355,12 +1362,17 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
         /// <param name="entries">Key-value pairs of the map, at least one.</param>
         /// <param name="nullable">Whether the literal type is nullable.</param>
         public MapLiteral(IEnumerable<KeyValuePair<Literal, Literal>> entries, NullableType nullable)
-            : this(entries.ToImmutableList(), nullable)
+            : this(entries.ToImmutableList(), nullable, null)
         {
         }
 
-        private MapLiteral(ImmutableList<KeyValuePair<Literal, Literal>> entries, NullableType nullable)
-            : base(TypeFactory.Of(nullable).Map(KeyTypeOf(entries), ValueTypeOf(entries)), nullable)
+        internal MapLiteral(IEnumerable<KeyValuePair<Literal, Literal>> entries, NullableType nullable, TypeAliasTable? aliases)
+            : this(entries.ToImmutableList(), nullable, aliases)
+        {
+        }
+
+        private MapLiteral(ImmutableList<KeyValuePair<Literal, Literal>> entries, NullableType nullable, TypeAliasTable? aliases)
+            : base(TypeFactory.Of(nullable).Map(KeyTypeOf(entries, aliases), ValueTypeOf(entries, aliases)), nullable)
         {
             this.Entries = entries;
         }
@@ -1388,7 +1400,7 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
             return other is MapLiteral;
         }
 
-        private static IType KeyTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries)
+        private static IType KeyTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases)
         {
             if (entries.Count == 0)
             {
@@ -1401,11 +1413,11 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
                 throw new ArgumentException($"Map key {nullKey} is null; map keys may not be null.", nameof(entries));
             }
 
-            return HomogeneousType(entries.Select(entry => entry.Key).ToList(), "Map key", nameof(entries));
+            return HomogeneousType(entries.Select(entry => entry.Key).ToList(), "Map key", nameof(entries), aliases);
         }
 
-        private static IType ValueTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries) =>
-            HomogeneousType(entries.Select(entry => entry.Value).ToList(), "Map value", nameof(entries));
+        private static IType ValueTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases) =>
+            HomogeneousType(entries.Select(entry => entry.Value).ToList(), "Map value", nameof(entries), aliases);
     }
 
     /// <summary>

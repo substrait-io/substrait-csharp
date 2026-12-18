@@ -37,6 +37,12 @@ public class ProtoToRelConverter : IProtoConverter
 
     internal Func<int, IRel>? ReferenceResolver { get; set; }
 
+    internal TypeAliasTable? TypeAliases
+    {
+        get => this.expressionConverter.TypeAliases;
+        set => this.expressionConverter.TypeAliases = value;
+    }
+
     /// <summary>
     /// Initializes a converter using standard extensions.
     /// </summary>

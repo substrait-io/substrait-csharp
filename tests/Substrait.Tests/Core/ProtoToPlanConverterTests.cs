@@ -151,6 +151,32 @@ public sealed class ProtoToPlanConverterTests
     }
 
     [Test]
+    public async Task RejectsNestedTypeAliasReferenceWithoutAliasWithItsPath()
+    {
+        ProtoPlan plan = CreatePlan();
+        plan.Relations[0].Root.Input.Read.BaseSchema.Struct.Types_[0] = new Substrait.Protobuf.Type
+        {
+            List = new Substrait.Protobuf.Type.Types.List
+            {
+                Type = new Substrait.Protobuf.Type
+                {
+                    Alias = new Substrait.Protobuf.Type.Types.TypeAliasReference
+                    {
+                        TypeAliasReference_ = 7,
+                        Nullability = Substrait.Protobuf.Type.Types.Nullability.Required,
+                    },
+                },
+                Nullability = Substrait.Protobuf.Type.Types.Nullability.Required,
+            },
+        };
+
+        System.Runtime.Serialization.SerializationException error = await Assert.That(() => this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF))
+            .ThrowsExactly<System.Runtime.Serialization.SerializationException>().And.IsNotNull();
+        await Assert.That(error.Message).Contains("Invalid type alias ID: 7");
+        await Assert.That(error.Message).Contains("list element");
+    }
+
+    [Test]
     public async Task RejectsUserDefinedLiteralTypeAliasWithoutAlias()
     {
         ProtoPlan plan = CreatePlan();
@@ -275,6 +301,73 @@ public sealed class ProtoToPlanConverterTests
     {
         ProtoPlan plan = CreatePlan();
         plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3 });
+
+        await Assert.That(() => this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF))
+            .ThrowsExactly<System.Runtime.Serialization.SerializationException>();
+    }
+
+    [Test]
+    public async Task ParameterBindingCollectionsCompareElementTypesThroughAliases()
+    {
+        ProtoPlan plan = CreatePlan();
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 7, Type = RequiredI64() });
+        plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = ListWithNullOfAlias7() });
+        plan.ParameterBindings.Add(new DynamicParameterBinding
+        {
+            ParameterAnchor = 4,
+            Value = new Protobuf.Expression.Types.Literal
+            {
+                Map = new Protobuf.Expression.Types.Literal.Types.Map
+                {
+                    KeyValues =
+                    {
+                        new Protobuf.Expression.Types.Literal.Types.Map.Types.KeyValue { Key = new() { String = "a" }, Value = new() { I64 = 5, Nullable = true } },
+                        new Protobuf.Expression.Types.Literal.Types.Map.Types.KeyValue { Key = new() { String = "b" }, Value = NullOfAlias7() },
+                    },
+                },
+            },
+        });
+
+        IPlan result = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+
+        ProtoPlan serialized = new PlanToProtoConverter().From(result);
+        await Assert.That(serialized.ParameterBindings[0].Value.List.Values[1].Null.Alias.TypeAliasReference_).IsEqualTo(7U);
+        await Assert.That(serialized.ParameterBindings[1].Value.Map.KeyValues[1].Value.Null.Alias.TypeAliasReference_).IsEqualTo(7U);
+        await Assert.That(this.converter.From(serialized, ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
+    }
+
+    [Test]
+    public async Task RelationListLiteralComparesElementTypesThroughAliases()
+    {
+        ProtoPlan plan = CreatePlan();
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 7, Type = RequiredI64() });
+        plan.Relations[0].Root.Input = new ProtoRel
+        {
+            Project = new ProjectRel
+            {
+                Input = CreateRead(),
+                Expressions = { new Protobuf.Expression { Literal = ListWithNullOfAlias7() } },
+                Common = new RelCommon(),
+            },
+        };
+
+        IPlan result = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+
+        ProtoPlan serialized = new PlanToProtoConverter().From(result);
+        await Assert.That(serialized.Relations[0].Root.Input.Project.Expressions[0].Literal.List.Values[1].Null.Alias.TypeAliasReference_).IsEqualTo(7U);
+        await Assert.That(this.converter.From(serialized, ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
+    }
+
+    [Test]
+    public async Task ParameterBindingListRejectsElementTypesThatDifferThroughAliases()
+    {
+        ProtoPlan plan = CreatePlan();
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias
+        {
+            TypeAliasAnchor = 7,
+            Type = new Substrait.Protobuf.Type { I32 = new() { Nullability = Substrait.Protobuf.Type.Types.Nullability.Required } },
+        });
+        plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = ListWithNullOfAlias7() });
 
         await Assert.That(() => this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF))
             .ThrowsExactly<System.Runtime.Serialization.SerializationException>();
@@ -557,6 +650,26 @@ public sealed class ProtoToPlanConverterTests
         plan.ExtensionUrns.Add(new SimpleExtensionURN { ExtensionUrnAnchor = 1, Urn = "extension:example:missing" });
         plan.Extensions.Add(extension);
         return plan;
+    }
+
+    private static Protobuf.Expression.Types.Literal NullOfAlias7() => new()
+    {
+        Null = new Substrait.Protobuf.Type
+        {
+            Alias = new Substrait.Protobuf.Type.Types.TypeAliasReference
+            {
+                TypeAliasReference_ = 7,
+                Nullability = Substrait.Protobuf.Type.Types.Nullability.Nullable,
+            },
+        },
+    };
+
+    private static Protobuf.Expression.Types.Literal ListWithNullOfAlias7()
+    {
+        var list = new Protobuf.Expression.Types.Literal.Types.List();
+        list.Values.Add(new Protobuf.Expression.Types.Literal { I64 = 5, Nullable = true });
+        list.Values.Add(NullOfAlias7());
+        return new Protobuf.Expression.Types.Literal { List = list };
     }
 
     private static Substrait.Protobuf.Type RequiredI64()

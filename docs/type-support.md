@@ -115,7 +115,7 @@ collections.
 | Unspecified nullability | `NotImplementedException`; `SerializationException` for `user_defined` | `SerializationException` naming the path |
 | Undeclared variation anchor | `SerializationException` | `SerializationException` naming the path |
 | Out-of-range parameter | `ArgumentOutOfRangeException` | `SerializationException` naming the path |
-| Alias anchor not in the plan's `type_aliases` (plan import only) | `ArgumentException` | `ArgumentException` |
+| Alias anchor not in the plan's `type_aliases` (plan import only) | `ArgumentException` | `SerializationException` naming the path |
 
 ## Boundaries
 

@@ -107,6 +107,7 @@ public class ProtoToPlanConverter
         var typeConverter = new ProtoToTypeConverter(lookup, this.extensions, strictMode);
         var expressionConverter = new ProtoToExpressionConverter(lookup, this.extensions, typeConverter, strictMode);
         TypeAliasTable typeAliases = new ProtoToTypeAliasTableConverter(typeConverter).From(plan.TypeAliases);
+        expressionConverter.TypeAliases = typeAliases;
         var parameterBindings = plan.ParameterBindings.Select(binding => new DynamicParameterBinding(
             binding.ParameterAnchor,
             expressionConverter.CreateLiteral(binding.Value ?? throw new SerializationException($"Dynamic parameter binding {binding.ParameterAnchor} has no value."))));
@@ -141,6 +142,7 @@ public class ProtoToPlanConverter
         IReadOnlyList<int> order = PlanValidation.GetDependencyOrder(dependencies, message => new SerializationException(message));
         var converted = new IRel?[plan.Relations.Count];
         var relationConverter = new ProtoToRelConverter(lookup, this.extensions, strictMode, ownsMetadata, this.extensionSchemaResolver);
+        relationConverter.TypeAliases = typeAliases;
         relationConverter.ReferenceResolver = ordinal =>
         {
             PlanValidation.ValidateOrdinal(ordinal, converted.Length, "Plan reference resolution", message => new SerializationException(message));
