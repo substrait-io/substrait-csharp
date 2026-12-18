@@ -592,8 +592,40 @@ public sealed class ProtoToPlanConverterTests
 
         IPlan nonStrict = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
 
-        await Assert.That(((NamedTableRead)nonStrict.Roots[0].Input).RecordType.Fields[0].TypeVariation).IsNull();
+        ITypeVariation? variation = ((NamedTableRead)nonStrict.Roots[0].Input).RecordType.Fields[0].TypeVariation;
+        await Assert.That(variation?.Namespace).IsEqualTo("extension:example:missing");
+        await Assert.That(variation?.Name).IsEqualTo("missing");
         await Assert.That(() => this.converter.From(plan, ExtensionsDictionary.StrictMode.TYPE_VARIATION)).ThrowsExactly<ArgumentException>();
+    }
+
+    [Test]
+    public async Task PreservesUnresolvedTypeVariationReferencesInNonStrictMode()
+    {
+        ProtoPlan plan = CreatePlanWithExtensions(
+            new SimpleExtensionDeclaration
+            {
+                ExtensionTypeVariation = new()
+                {
+                    ExtensionUrnReference = 1,
+                    TypeVariationAnchor = 7,
+                    Name = "missing",
+                },
+            });
+        Substrait.Protobuf.Type aliased = RequiredI64();
+        aliased.I64.TypeVariationReference = 7;
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 3, Type = aliased });
+        plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 0, Value = new() { I64 = 5, TypeVariationReference = 7 } });
+        plan.Relations[0].Root.Input.Read.BaseSchema.Struct.Types_[0].I64.TypeVariationReference = 7;
+
+        IPlan result = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+        ProtoPlan serialized = new PlanToProtoConverter().From(result);
+
+        uint anchor = serialized.Extensions.Single().ExtensionTypeVariation.TypeVariationAnchor;
+        await Assert.That(anchor).IsNotEqualTo(0U);
+        await Assert.That(serialized.TypeAliases.Single().Type.I64.TypeVariationReference).IsEqualTo(anchor);
+        await Assert.That(serialized.ParameterBindings.Single().Value.TypeVariationReference).IsEqualTo(anchor);
+        await Assert.That(serialized.Relations[0].Root.Input.Read.BaseSchema.Struct.Types_[0].I64.TypeVariationReference).IsEqualTo(anchor);
+        await Assert.That(this.converter.From(serialized, ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
     }
 
     private static Substrait.Core.Plan.Plan CreateCorePlan(IRel input, IEnumerable<string> names, TypeAliasTable aliases) =>
