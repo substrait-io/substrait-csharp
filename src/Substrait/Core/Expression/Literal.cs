@@ -104,16 +104,29 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
         return literals[0].Type;
     }
 
-    // An alias-based user-defined literal keeps its variation on the literal rather than on Type.
+    // Resolves the whole type tree. Variations of alias-based user-defined literals live on the
+    // literal rather than on Type, so composite literals are rebuilt from their elements' effective types.
     private static IType EffectiveType(Literal literal, TypeAliasTable? aliases)
     {
-        if (aliases is null || literal.Type is not ParameterizedType.AliasReference)
+        if (aliases is null)
         {
             return literal.Type;
         }
 
-        IType resolved = aliases.Resolve(literal.Type);
-        return literal.TypeVariation is { } variation ? TypeFactory.Of(resolved.Nullable).ResolveTypeWithNullability(resolved, variation) : resolved;
+        switch (literal)
+        {
+            case ListLiteral list:
+                return TypeFactory.Of(list.Nullable).List(EffectiveType(list.Values[0], aliases), list.Type.TypeVariation);
+            case MapLiteral map:
+                return TypeFactory.Of(map.Nullable).Map(EffectiveType(map.Entries[0].Key, aliases), EffectiveType(map.Entries[0].Value, aliases), map.Type.TypeVariation);
+            case StructLiteral structure:
+                return TypeFactory.Of(structure.Nullable).Struct(structure.Fields.Select(field => EffectiveType(field, aliases)).ToImmutableList(), structure.Type.TypeVariation);
+            case { Type: ParameterizedType.AliasReference }:
+                IType resolved = aliases.Resolve(literal.Type);
+                return literal.TypeVariation is { } variation ? TypeFactory.Of(resolved.Nullable).ResolveTypeWithNullability(resolved, variation) : resolved;
+            default:
+                return aliases.Resolve(literal.Type);
+        }
     }
 
     private static bool UnresolvedAliasVariationsMatch(Literal left, IType leftType, Literal right, IType rightType) =>

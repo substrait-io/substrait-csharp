@@ -359,35 +359,92 @@ public sealed class ProtoToPlanConverterTests
     }
 
     [Test]
-    public async Task PlanExportRevalidatesCollectionsAgainstDestinationAliases()
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task PlanExportRevalidatesCollectionsAgainstDestinationAliases(bool useMap, bool inRelation)
     {
+        // The collection sits either in a parameter binding or in a relation expression, never both.
+        Protobuf.Expression.Types.Literal collection = useMap ? MapWithNullOfAlias7() : ListWithNullOfAlias7();
         ProtoPlan plan = CreatePlan();
         plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 7, Type = RequiredI64() });
-        plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = ListWithNullOfAlias7() });
-        plan.Relations[0].Root.Input = new ProtoRel
+        if (inRelation)
         {
-            Project = new ProjectRel
+            plan.Relations[0].Root.Input = new ProtoRel
             {
-                Input = CreateRead(),
-                Expressions = { new Protobuf.Expression { Literal = ListWithNullOfAlias7() } },
-                Common = new RelCommon(),
-            },
-        };
+                Project = new ProjectRel
+                {
+                    Input = CreateRead(),
+                    Expressions = { new Protobuf.Expression { Literal = collection } },
+                    Common = new RelCommon(),
+                },
+            };
+        }
+        else
+        {
+            plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = collection });
+        }
+
         IPlan imported = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+        await Assert.That(imported.Metadata.ParameterBindings.Count).IsEqualTo(inRelation ? 0 : 1);
 
         PlanToProtoConverter exporter = new();
         Substrait.Core.Plan.Plan equivalent = ReplaceAliases(imported, TypeFactory.REQUIRED.I64);
         await Assert.That(this.converter.From(exporter.From(equivalent), ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(equivalent);
 
-        Substrait.Core.Plan.Plan incompatible = ReplaceAliases(imported, TypeFactory.REQUIRED.I32);
-        await Assert.That(() => exporter.From(incompatible)).ThrowsExactly<ArgumentException>();
+        await Assert.That(() => exporter.From(ReplaceAliases(imported, TypeFactory.REQUIRED.I32))).ThrowsExactly<ArgumentException>();
+    }
 
-        IPlan bindingsOnly = new Substrait.Core.Plan.Plan(
-            new(null, null, null, null, incompatible.Metadata.TypeAliases, incompatible.Metadata.ParameterBindings),
-            imported.Roots,
-            imported.Version,
-            imported.ExecutionBehavior);
-        await Assert.That(() => exporter.From(bindingsOnly)).ThrowsExactly<ArgumentException>();
+    [Test]
+    public async Task CollectionElementsResolveAliasesNestedInCompositeTypes()
+    {
+        static Protobuf.Expression.Types.Literal Wrap(Protobuf.Expression.Types.Literal element) => new() { List = new() { Values = { element } } };
+
+        static ProtoPlan Plan(Substrait.Protobuf.Type definition, Protobuf.Expression.Types.Literal first, Protobuf.Expression.Types.Literal second)
+        {
+            ProtoPlan plan = CreatePlan();
+            plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 7, Type = definition });
+            plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = new() { List = new() { Values = { Wrap(first), Wrap(second) } } } });
+            return plan;
+        }
+
+        Protobuf.Expression.Types.Literal nullableI64 = new() { I64 = 5, Nullable = true };
+        Substrait.Protobuf.Type i32 = new() { I32 = new() { Nullability = Substrait.Protobuf.Type.Types.Nullability.Required } };
+
+        IPlan result = this.converter.From(Plan(RequiredI64(), NullOfAlias7(), nullableI64), ExtensionsDictionary.StrictMode.OFF);
+        await Assert.That(this.converter.From(new PlanToProtoConverter().From(result), ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
+        await Assert.That(() => this.converter.From(Plan(i32, NullOfAlias7(), nullableI64), ExtensionsDictionary.StrictMode.OFF))
+            .ThrowsExactly<System.Runtime.Serialization.SerializationException>();
+    }
+
+    [Test]
+    public async Task NestedCollectionElementsCompareLiteralVariations()
+    {
+        static ProtoPlan Plan(Protobuf.Expression.Types.Literal first, Protobuf.Expression.Types.Literal second)
+        {
+            ProtoPlan plan = PlanWithVariedUserDefinedBinding(first, second);
+            plan.ParameterBindings[0].Value = new()
+            {
+                List = new()
+                {
+                    Values =
+                    {
+                        new Protobuf.Expression.Types.Literal { List = new() { Values = { first } } },
+                        new Protobuf.Expression.Types.Literal { List = new() { Values = { second } } },
+                    },
+                },
+            };
+            return plan;
+        }
+
+        await Assert.That(() => this.converter.From(Plan(UserDefinedAlias(5, 9), UserDefinedAlias(5, 10)), ExtensionsDictionary.StrictMode.OFF))
+            .ThrowsExactly<System.Runtime.Serialization.SerializationException>();
+        await Assert.That(() => this.converter.From(Plan(UserDefinedAlias(5, 9), UserDefinedDirect(10)), ExtensionsDictionary.StrictMode.OFF))
+            .ThrowsExactly<System.Runtime.Serialization.SerializationException>();
+
+        IPlan result = this.converter.From(Plan(UserDefinedAlias(5, 9), UserDefinedDirect(9)), ExtensionsDictionary.StrictMode.OFF);
+        await Assert.That(this.converter.From(new PlanToProtoConverter().From(result), ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
     }
 
     [Test]
@@ -806,6 +863,14 @@ public sealed class ProtoToPlanConverterTests
         list.Values.Add(new Protobuf.Expression.Types.Literal { I64 = 5, Nullable = true });
         list.Values.Add(NullOfAlias7());
         return new Protobuf.Expression.Types.Literal { List = list };
+    }
+
+    private static Protobuf.Expression.Types.Literal MapWithNullOfAlias7()
+    {
+        var map = new Protobuf.Expression.Types.Literal.Types.Map();
+        map.KeyValues.Add(new Protobuf.Expression.Types.Literal.Types.Map.Types.KeyValue { Key = new() { String = "a" }, Value = new() { I64 = 5, Nullable = true } });
+        map.KeyValues.Add(new Protobuf.Expression.Types.Literal.Types.Map.Types.KeyValue { Key = new() { String = "b" }, Value = NullOfAlias7() });
+        return new Protobuf.Expression.Types.Literal { Map = map };
     }
 
     private static Substrait.Protobuf.Type RequiredI64()
