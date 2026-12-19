@@ -359,6 +359,72 @@ public sealed class ProtoToPlanConverterTests
     }
 
     [Test]
+    public async Task PlanExportRevalidatesCollectionsAgainstDestinationAliases()
+    {
+        ProtoPlan plan = CreatePlan();
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 7, Type = RequiredI64() });
+        plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = ListWithNullOfAlias7() });
+        plan.Relations[0].Root.Input = new ProtoRel
+        {
+            Project = new ProjectRel
+            {
+                Input = CreateRead(),
+                Expressions = { new Protobuf.Expression { Literal = ListWithNullOfAlias7() } },
+                Common = new RelCommon(),
+            },
+        };
+        IPlan imported = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+
+        PlanToProtoConverter exporter = new();
+        Substrait.Core.Plan.Plan equivalent = ReplaceAliases(imported, TypeFactory.REQUIRED.I64);
+        await Assert.That(this.converter.From(exporter.From(equivalent), ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(equivalent);
+
+        Substrait.Core.Plan.Plan incompatible = ReplaceAliases(imported, TypeFactory.REQUIRED.I32);
+        await Assert.That(() => exporter.From(incompatible)).ThrowsExactly<ArgumentException>();
+
+        IPlan bindingsOnly = new Substrait.Core.Plan.Plan(
+            new(null, null, null, null, incompatible.Metadata.TypeAliases, incompatible.Metadata.ParameterBindings),
+            imported.Roots,
+            imported.Version,
+            imported.ExecutionBehavior);
+        await Assert.That(() => exporter.From(bindingsOnly)).ThrowsExactly<ArgumentException>();
+    }
+
+    [Test]
+    public async Task CollectionElementsCompareLiteralVariationsAfterAliasResolution()
+    {
+        await Assert.That(() => this.converter.From(PlanWithVariedUserDefinedBinding(UserDefinedAlias(5, 9), UserDefinedAlias(5, 10)), ExtensionsDictionary.StrictMode.OFF))
+            .ThrowsExactly<System.Runtime.Serialization.SerializationException>();
+        await Assert.That(() => this.converter.From(PlanWithVariedUserDefinedBinding(UserDefinedAlias(5, 9), UserDefinedDirect(10)), ExtensionsDictionary.StrictMode.OFF))
+            .ThrowsExactly<System.Runtime.Serialization.SerializationException>();
+
+        ProtoPlan mixed = PlanWithVariedUserDefinedBinding(UserDefinedAlias(5, 9), UserDefinedDirect(9));
+        IPlan result = this.converter.From(mixed, ExtensionsDictionary.StrictMode.OFF);
+        ProtoPlan serialized = new PlanToProtoConverter().From(result);
+        List<Protobuf.Expression.Types.Literal> values = serialized.ParameterBindings[0].Value.List.Values.ToList();
+        await Assert.That(values[0].UserDefined.TypeAliasReference).IsEqualTo(5U);
+        await Assert.That(values[1].UserDefined.TypeReference).IsEqualTo(7U);
+        await Assert.That(this.converter.From(serialized, ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
+    }
+
+    [Test]
+    public async Task NestedSingletonListsImportWithoutAliasResolution()
+    {
+        Protobuf.Expression.Types.Literal literal = new() { I64 = 1 };
+        for (int depth = 0; depth < 200; depth++)
+        {
+            literal = new() { List = new() { Values = { literal } } };
+        }
+
+        ProtoPlan plan = CreatePlan();
+        plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = literal });
+
+        IPlan result = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+
+        await Assert.That(this.converter.From(new PlanToProtoConverter().From(result), ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
+    }
+
+    [Test]
     public async Task ParameterBindingListRejectsElementTypesThatDifferThroughAliases()
     {
         ProtoPlan plan = CreatePlan();
@@ -634,6 +700,44 @@ public sealed class ProtoToPlanConverterTests
             [new Substrait.Core.Plan.Plan.Root(input, names)],
             Substrait.Core.Plan.Version.Current,
             TestPlans.PerPlan);
+
+    private static Substrait.Core.Plan.Plan ReplaceAliases(IPlan plan, IType definition) => Substrait.Core.Plan.Plan.FromRelations(
+        new(null, null, null, null, new TypeAliasTable.Builder().Add(7, definition).Build(), plan.Metadata.ParameterBindings),
+        plan.Relations,
+        plan.Version,
+        plan.ExecutionBehavior);
+
+    private static Protobuf.Expression.Types.Literal UserDefinedAlias(uint alias, uint variation) => new()
+    {
+        TypeVariationReference = variation,
+        UserDefined = new() { TypeAliasReference = alias, Value = Google.Protobuf.WellKnownTypes.Any.Pack(new Google.Protobuf.WellKnownTypes.StringValue { Value = "x" }) },
+    };
+
+    private static Protobuf.Expression.Types.Literal UserDefinedDirect(uint variation) => new()
+    {
+        TypeVariationReference = variation,
+        UserDefined = new() { TypeReference = 7, Value = Google.Protobuf.WellKnownTypes.Any.Pack(new Google.Protobuf.WellKnownTypes.StringValue { Value = "x" }) },
+    };
+
+    private static ProtoPlan PlanWithVariedUserDefinedBinding(Protobuf.Expression.Types.Literal first, Protobuf.Expression.Types.Literal second)
+    {
+        ProtoPlan plan = CreatePlan();
+        plan.ExtensionUrns.Add(new SimpleExtensionURN { ExtensionUrnAnchor = 1, Urn = "extension:test:shapes" });
+        plan.Extensions.Add(new SimpleExtensionDeclaration { ExtensionType = new() { ExtensionUrnReference = 1, TypeAnchor = 7, Name = "point" } });
+        plan.Extensions.Add(new SimpleExtensionDeclaration { ExtensionTypeVariation = new() { ExtensionUrnReference = 1, TypeVariationAnchor = 9, Name = "small" } });
+        plan.Extensions.Add(new SimpleExtensionDeclaration { ExtensionTypeVariation = new() { ExtensionUrnReference = 1, TypeVariationAnchor = 10, Name = "sparse" } });
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias
+        {
+            TypeAliasAnchor = 5,
+            Type = new Substrait.Protobuf.Type { UserDefined = new() { TypeReference = 7, Nullability = Substrait.Protobuf.Type.Types.Nullability.Required } },
+        });
+        plan.ParameterBindings.Add(new DynamicParameterBinding
+        {
+            ParameterAnchor = 3,
+            Value = new Protobuf.Expression.Types.Literal { List = new() { Values = { first, second } } },
+        });
+        return plan;
+    }
 
     private static ProtoPlan CreatePlan()
     {

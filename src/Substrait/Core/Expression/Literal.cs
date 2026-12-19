@@ -84,12 +84,18 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
 
     private static IType HomogeneousType(IReadOnlyList<Literal> literals, string description, string paramName, TypeAliasTable? aliases)
     {
+        if (literals.Count == 1)
+        {
+            return literals[0].Type;
+        }
+
         var comparer = TypeUtils.ITypeEqualityComparer.Of(ITypeComparison.Strict);
-        IType Resolve(IType type) => aliases is null ? type : aliases.Resolve(type);
-        IType first = Resolve(literals[0].Type);
+        TypeAliasTable? table = aliases is { Count: > 0 } ? aliases : null;
+        IType first = EffectiveType(literals[0], table);
         for (int index = 1; index < literals.Count; index++)
         {
-            if (!comparer.Equals(Resolve(literals[index].Type), first))
+            IType current = EffectiveType(literals[index], table);
+            if (!comparer.Equals(current, first) || !UnresolvedAliasVariationsMatch(literals[0], first, literals[index], current))
             {
                 throw new ArgumentException($"{description} {index} has type {literals[index].Type}, but {description} 0 has type {literals[0].Type}.", paramName);
             }
@@ -97,6 +103,23 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
 
         return literals[0].Type;
     }
+
+    // An alias-based user-defined literal keeps its variation on the literal rather than on Type.
+    private static IType EffectiveType(Literal literal, TypeAliasTable? aliases)
+    {
+        if (aliases is null || literal.Type is not ParameterizedType.AliasReference)
+        {
+            return literal.Type;
+        }
+
+        IType resolved = aliases.Resolve(literal.Type);
+        return literal.TypeVariation is { } variation ? TypeFactory.Of(resolved.Nullable).ResolveTypeWithNullability(resolved, variation) : resolved;
+    }
+
+    private static bool UnresolvedAliasVariationsMatch(Literal left, IType leftType, Literal right, IType rightType) =>
+        leftType is not ParameterizedType.AliasReference
+        || rightType is not ParameterizedType.AliasReference
+        || left.TypeVariation.EqualsWithNull(right.TypeVariation);
 
     /// <summary>
     /// An immutable implementation of null literal.
@@ -1331,7 +1354,9 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
             return other is ListLiteral;
         }
 
-        private static IType ElementTypeOf(ImmutableList<Literal> values, TypeAliasTable? aliases)
+        internal void ValidateElements(TypeAliasTable? aliases) => ElementTypeOf(this.Values, aliases);
+
+        private static IType ElementTypeOf(IReadOnlyList<Literal> values, TypeAliasTable? aliases)
         {
             if (values.Count == 0)
             {
@@ -1400,14 +1425,20 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
             return other is MapLiteral;
         }
 
-        private static IType KeyTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases)
+        internal void ValidateEntries(TypeAliasTable? aliases)
+        {
+            KeyTypeOf(this.Entries, aliases);
+            ValueTypeOf(this.Entries, aliases);
+        }
+
+        private static IType KeyTypeOf(IReadOnlyList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases)
         {
             if (entries.Count == 0)
             {
                 throw new ArgumentException("A map literal needs at least one entry; use EmptyMapLiteral.", nameof(entries));
             }
 
-            int nullKey = entries.FindIndex(entry => entry.Key is NullLiteral);
+            int nullKey = entries.ToList().FindIndex(entry => entry.Key is NullLiteral);
             if (nullKey >= 0)
             {
                 throw new ArgumentException($"Map key {nullKey} is null; map keys may not be null.", nameof(entries));
@@ -1416,7 +1447,7 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
             return HomogeneousType(entries.Select(entry => entry.Key).ToList(), "Map key", nameof(entries), aliases);
         }
 
-        private static IType ValueTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases) =>
+        private static IType ValueTypeOf(IReadOnlyList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases) =>
             HomogeneousType(entries.Select(entry => entry.Value).ToList(), "Map value", nameof(entries), aliases);
     }
 
