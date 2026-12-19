@@ -82,12 +82,20 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
         return this.Equals(obj as Literal);
     }
 
-    private static IType HomogeneousType(IReadOnlyList<Literal> literals, string description, string paramName)
+    private static IType HomogeneousType(IReadOnlyList<Literal> literals, string description, string paramName, TypeAliasTable? aliases)
     {
+        if (literals.Count == 1)
+        {
+            return literals[0].Type;
+        }
+
         var comparer = TypeUtils.ITypeEqualityComparer.Of(ITypeComparison.Strict);
+        TypeAliasTable? table = aliases is { Count: > 0 } ? aliases : null;
+        IType first = EffectiveType(literals[0], table);
         for (int index = 1; index < literals.Count; index++)
         {
-            if (!comparer.Equals(literals[index].Type, literals[0].Type))
+            IType current = EffectiveType(literals[index], table);
+            if (!comparer.Equals(current, first) || !UnresolvedAliasVariationsMatch(literals[0], first, literals[index], current))
             {
                 throw new ArgumentException($"{description} {index} has type {literals[index].Type}, but {description} 0 has type {literals[0].Type}.", paramName);
             }
@@ -95,6 +103,36 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
 
         return literals[0].Type;
     }
+
+    // Resolves the whole type tree. Variations of alias-based user-defined literals live on the
+    // literal rather than on Type, so composite literals are rebuilt from their elements' effective types.
+    private static IType EffectiveType(Literal literal, TypeAliasTable? aliases)
+    {
+        if (aliases is null)
+        {
+            return literal.Type;
+        }
+
+        switch (literal)
+        {
+            case ListLiteral list:
+                return TypeFactory.Of(list.Nullable).List(EffectiveType(list.Values[0], aliases), list.Type.TypeVariation);
+            case MapLiteral map:
+                return TypeFactory.Of(map.Nullable).Map(EffectiveType(map.Entries[0].Key, aliases), EffectiveType(map.Entries[0].Value, aliases), map.Type.TypeVariation);
+            case StructLiteral structure:
+                return TypeFactory.Of(structure.Nullable).Struct(structure.Fields.Select(field => EffectiveType(field, aliases)).ToImmutableList(), structure.Type.TypeVariation);
+            case { Type: ParameterizedType.AliasReference }:
+                IType resolved = aliases.Resolve(literal.Type);
+                return literal.TypeVariation is { } variation ? TypeFactory.Of(resolved.Nullable).ResolveTypeWithNullability(resolved, variation) : resolved;
+            default:
+                return aliases.Resolve(literal.Type);
+        }
+    }
+
+    private static bool UnresolvedAliasVariationsMatch(Literal left, IType leftType, Literal right, IType rightType) =>
+        leftType is not ParameterizedType.AliasReference
+        || rightType is not ParameterizedType.AliasReference
+        || left.TypeVariation.EqualsWithNull(right.TypeVariation);
 
     /// <summary>
     /// An immutable implementation of null literal.
@@ -1291,12 +1329,17 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
         /// <param name="values">Values of the list, at least one.</param>
         /// <param name="nullable">Whether the literal type is nullable.</param>
         public ListLiteral(IEnumerable<Literal> values, NullableType nullable)
-            : this(values.ToImmutableList(), nullable)
+            : this(values.ToImmutableList(), nullable, null)
         {
         }
 
-        private ListLiteral(ImmutableList<Literal> values, NullableType nullable)
-            : base(TypeFactory.Of(nullable).List(ElementTypeOf(values)), nullable)
+        internal ListLiteral(IEnumerable<Literal> values, NullableType nullable, TypeAliasTable? aliases)
+            : this(values.ToImmutableList(), nullable, aliases)
+        {
+        }
+
+        private ListLiteral(ImmutableList<Literal> values, NullableType nullable, TypeAliasTable? aliases)
+            : base(TypeFactory.Of(nullable).List(ElementTypeOf(values, aliases)), nullable)
         {
             this.Values = values;
         }
@@ -1324,14 +1367,16 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
             return other is ListLiteral;
         }
 
-        private static IType ElementTypeOf(ImmutableList<Literal> values)
+        internal void ValidateElements(TypeAliasTable? aliases) => ElementTypeOf(this.Values, aliases);
+
+        private static IType ElementTypeOf(IReadOnlyList<Literal> values, TypeAliasTable? aliases)
         {
             if (values.Count == 0)
             {
                 throw new ArgumentException("A list literal needs at least one value; use EmptyListLiteral.", nameof(values));
             }
 
-            return HomogeneousType(values, "List value", nameof(values));
+            return HomogeneousType(values, "List value", nameof(values), aliases);
         }
     }
 
@@ -1355,12 +1400,17 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
         /// <param name="entries">Key-value pairs of the map, at least one.</param>
         /// <param name="nullable">Whether the literal type is nullable.</param>
         public MapLiteral(IEnumerable<KeyValuePair<Literal, Literal>> entries, NullableType nullable)
-            : this(entries.ToImmutableList(), nullable)
+            : this(entries.ToImmutableList(), nullable, null)
         {
         }
 
-        private MapLiteral(ImmutableList<KeyValuePair<Literal, Literal>> entries, NullableType nullable)
-            : base(TypeFactory.Of(nullable).Map(KeyTypeOf(entries), ValueTypeOf(entries)), nullable)
+        internal MapLiteral(IEnumerable<KeyValuePair<Literal, Literal>> entries, NullableType nullable, TypeAliasTable? aliases)
+            : this(entries.ToImmutableList(), nullable, aliases)
+        {
+        }
+
+        private MapLiteral(ImmutableList<KeyValuePair<Literal, Literal>> entries, NullableType nullable, TypeAliasTable? aliases)
+            : base(TypeFactory.Of(nullable).Map(KeyTypeOf(entries, aliases), ValueTypeOf(entries, aliases)), nullable)
         {
             this.Entries = entries;
         }
@@ -1388,24 +1438,30 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
             return other is MapLiteral;
         }
 
-        private static IType KeyTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries)
+        internal void ValidateEntries(TypeAliasTable? aliases)
+        {
+            KeyTypeOf(this.Entries, aliases);
+            ValueTypeOf(this.Entries, aliases);
+        }
+
+        private static IType KeyTypeOf(IReadOnlyList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases)
         {
             if (entries.Count == 0)
             {
                 throw new ArgumentException("A map literal needs at least one entry; use EmptyMapLiteral.", nameof(entries));
             }
 
-            int nullKey = entries.FindIndex(entry => entry.Key is NullLiteral);
+            int nullKey = entries.ToList().FindIndex(entry => entry.Key is NullLiteral);
             if (nullKey >= 0)
             {
                 throw new ArgumentException($"Map key {nullKey} is null; map keys may not be null.", nameof(entries));
             }
 
-            return HomogeneousType(entries.Select(entry => entry.Key).ToList(), "Map key", nameof(entries));
+            return HomogeneousType(entries.Select(entry => entry.Key).ToList(), "Map key", nameof(entries), aliases);
         }
 
-        private static IType ValueTypeOf(ImmutableList<KeyValuePair<Literal, Literal>> entries) =>
-            HomogeneousType(entries.Select(entry => entry.Value).ToList(), "Map value", nameof(entries));
+        private static IType ValueTypeOf(IReadOnlyList<KeyValuePair<Literal, Literal>> entries, TypeAliasTable? aliases) =>
+            HomogeneousType(entries.Select(entry => entry.Value).ToList(), "Map value", nameof(entries), aliases);
     }
 
     /// <summary>
