@@ -106,27 +106,80 @@ public abstract class Literal : IExpression, IEquatable<Literal>, INodeEquatable
 
     // Resolves the whole type tree. Variations of alias-based user-defined literals live on the
     // literal rather than on Type, so composite literals are rebuilt from their elements' effective types.
-    private static IType EffectiveType(Literal literal, TypeAliasTable? aliases)
+    private static IType EffectiveType(Literal root, TypeAliasTable? aliases)
     {
         if (aliases is null)
         {
-            return literal.Type;
+            return root.Type;
         }
 
-        switch (literal)
+        var stack = new Stack<(Literal Current, List<IType> CollectedTypes, List<IType>? NestedTypes)>();
+        var rootTypes = new List<IType>(1);
+        stack.Push((root, rootTypes, null));
+
+        while (stack.Count > 0)
         {
-            case ListLiteral list:
-                return TypeFactory.Of(list.Nullable).List(EffectiveType(list.Values[0], aliases), list.Type.TypeVariation);
-            case MapLiteral map:
-                return TypeFactory.Of(map.Nullable).Map(EffectiveType(map.Entries[0].Key, aliases), EffectiveType(map.Entries[0].Value, aliases), map.Type.TypeVariation);
-            case StructLiteral structure:
-                return TypeFactory.Of(structure.Nullable).Struct(structure.Fields.Select(field => EffectiveType(field, aliases)).ToImmutableList(), structure.Type.TypeVariation);
-            case { Type: ParameterizedType.AliasReference }:
-                IType resolved = aliases.Resolve(literal.Type);
-                return literal.TypeVariation is { } variation ? TypeFactory.Of(resolved.Nullable).ResolveTypeWithNullability(resolved, variation) : resolved;
-            default:
-                return aliases.Resolve(literal.Type);
+            var (current, collectedTypes, nestedTypes) = stack.Pop();
+            switch (current)
+            {
+                case ListLiteral list:
+                    if (nestedTypes is not null)
+                    {
+                        collectedTypes.Add(TypeFactory.Of(list.Nullable).List(nestedTypes[0], list.Type.TypeVariation));
+                    }
+                    else
+                    {
+                        var childTypes = new List<IType>(1);
+                        stack.Push((current, collectedTypes, childTypes));
+                        stack.Push((list.Values[0], childTypes, null));
+                    }
+
+                    break;
+
+                case MapLiteral map:
+                    if (nestedTypes is not null)
+                    {
+                        collectedTypes.Add(TypeFactory.Of(map.Nullable).Map(nestedTypes[0], nestedTypes[1], map.Type.TypeVariation));
+                    }
+                    else
+                    {
+                        var childTypes = new List<IType>(2);
+                        stack.Push((current, collectedTypes, childTypes));
+                        stack.Push((map.Entries[0].Value, childTypes, null));
+                        stack.Push((map.Entries[0].Key, childTypes, null));
+                    }
+
+                    break;
+
+                case StructLiteral structure:
+                    if (nestedTypes is not null)
+                    {
+                        collectedTypes.Add(TypeFactory.Of(structure.Nullable).Struct(nestedTypes, structure.Type.TypeVariation));
+                    }
+                    else
+                    {
+                        var childTypes = new List<IType>(structure.Fields.Count);
+                        stack.Push((current, collectedTypes, childTypes));
+                        for (int index = structure.Fields.Count - 1; index >= 0; --index)
+                        {
+                            stack.Push((structure.Fields[index], childTypes, null));
+                        }
+                    }
+
+                    break;
+
+                case { Type: ParameterizedType.AliasReference }:
+                    IType resolved = aliases.Resolve(current.Type);
+                    collectedTypes.Add(current.TypeVariation is { } variation ? TypeFactory.Of(resolved.Nullable).ResolveTypeWithNullability(resolved, variation) : resolved);
+                    break;
+
+                default:
+                    collectedTypes.Add(aliases.Resolve(current.Type));
+                    break;
+            }
         }
+
+        return rootTypes[0];
     }
 
     private static bool UnresolvedAliasVariationsMatch(Literal left, IType leftType, Literal right, IType rightType) =>

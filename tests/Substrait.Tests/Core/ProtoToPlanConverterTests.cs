@@ -3,6 +3,7 @@
 
 using Google.Protobuf;
 using Substrait.Core.Expression;
+using Substrait.Core.Expression.Converters;
 using Substrait.Core.Extension;
 using Substrait.Core.Extension.Functions;
 using Substrait.Core.Extension.Types;
@@ -10,6 +11,7 @@ using Substrait.Core.Plan;
 using Substrait.Core.Plan.Converters;
 using Substrait.Core.Relation;
 using Substrait.Core.Type;
+using Substrait.Core.Type.Converters;
 using Substrait.Protobuf;
 using Substrait.Tools;
 using ProtoExecutionBehavior = Substrait.Protobuf.ExecutionBehavior;
@@ -394,6 +396,48 @@ public sealed class ProtoToPlanConverterTests
         await Assert.That(this.converter.From(exporter.From(equivalent), ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(equivalent);
 
         await Assert.That(() => exporter.From(ReplaceAliases(imported, TypeFactory.REQUIRED.I32))).ThrowsExactly<ArgumentException>();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task StandaloneExpressionExportKeepsAliasReferences(bool useMap)
+    {
+        ProtoPlan plan = CreatePlan();
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 7, Type = RequiredI64() });
+        plan.ParameterBindings.Add(new DynamicParameterBinding { ParameterAnchor = 3, Value = useMap ? MapWithNullOfAlias7() : ListWithNullOfAlias7() });
+
+        IPlan imported = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+        Protobuf.Expression.Types.Literal exported = new ExpressionToProtoConverter(new TypeToProtoConverter()).From(imported.Metadata.ParameterBindings[0].Value).Literal;
+
+        Protobuf.Expression.Types.Literal nullElement = useMap ? exported.Map.KeyValues[1].Value : exported.List.Values[1];
+        await Assert.That(nullElement.Null.Alias.TypeAliasReference_).IsEqualTo(7U);
+    }
+
+    [Test]
+    public async Task DeeplyNestedCollectionElementsCompareThroughAliases()
+    {
+        static Protobuf.Expression.Types.Literal Chain(Protobuf.Expression.Types.Literal literal)
+        {
+            for (int depth = 0; depth < 20000; depth++)
+            {
+                literal = new() { List = new() { Values = { literal } } };
+            }
+
+            return literal;
+        }
+
+        ProtoPlan plan = CreatePlan();
+        plan.TypeAliases.Add(new Substrait.Protobuf.TypeAlias { TypeAliasAnchor = 7, Type = RequiredI64() });
+        plan.ParameterBindings.Add(new DynamicParameterBinding
+        {
+            ParameterAnchor = 3,
+            Value = new() { List = new() { Values = { Chain(new() { I64 = 5, Nullable = true }), Chain(NullOfAlias7()) } } },
+        });
+
+        IPlan result = this.converter.From(plan, ExtensionsDictionary.StrictMode.OFF);
+
+        await Assert.That(this.converter.From(new PlanToProtoConverter().From(result), ExtensionsDictionary.StrictMode.OFF)).IsEqualTo(result);
     }
 
     [Test]
