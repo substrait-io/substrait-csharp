@@ -216,6 +216,7 @@ public class ProtoToTypeConverter
 
                         break;
                     case ProtoType.KindOneofCase.Alias:
+                        this.lookup.ValidateTypeAlias(current.Alias.TypeAliasReference_);
                         collectedTypes.Add(GetFactory(current.Alias.Nullability).AliasReference(current.Alias.TypeAliasReference_));
                         break;
                     case ProtoType.KindOneofCase.Func:
@@ -336,7 +337,7 @@ public class ProtoToTypeConverter
         };
     }
 
-    internal TypeVariationImpl? GetTypeVariation(uint reference)
+    internal ITypeVariation? GetTypeVariation(uint reference)
     {
         if (reference == 0)
         {
@@ -365,7 +366,7 @@ public class ProtoToTypeConverter
                 throw new SerializationException($"Deserialization error: no type variation exists for namespace '{anchor.Namespace}' and key '{anchor.Key}'.");
             }
 
-            return null;
+            return new UnresolvedTypeVariation(anchor.Namespace, anchor.Key);
         }
 
         return typeVariation;

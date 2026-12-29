@@ -73,6 +73,8 @@ public class ProtoToExpressionConverter : IProtoConverter
         this.protoRelConverter = protoRelConverter;
     }
 
+    internal TypeAliasTable? TypeAliases { get; set; }
+
     /// <summary>
     /// Converts an expression that does not contain references or subqueries.
     /// </summary>
@@ -236,7 +238,7 @@ public class ProtoToExpressionConverter : IProtoConverter
                 case ProtoLiteral.LiteralTypeOneofCase.List:
                     if (inputs.Count == inputCount)
                     {
-                        destination.Add(new Literal.ListLiteral(inputs, nullable) { TypeVariation = variation });
+                        destination.Add(new Literal.ListLiteral(inputs, nullable, this.TypeAliases) { TypeVariation = variation });
                     }
                     else
                     {
@@ -257,7 +259,7 @@ public class ProtoToExpressionConverter : IProtoConverter
                             entries.Add(new KeyValuePair<Literal, Literal>(inputs[index], inputs[index + 1]));
                         }
 
-                        destination.Add(new Literal.MapLiteral(entries, nullable) { TypeVariation = variation });
+                        destination.Add(new Literal.MapLiteral(entries, nullable, this.TypeAliases) { TypeVariation = variation });
                     }
                     else
                     {
@@ -293,6 +295,8 @@ public class ProtoToExpressionConverter : IProtoConverter
                         {
                             throw new SerializationException("User-defined literal with a type alias reference cannot set type parameters.");
                         }
+
+                        this.lookup.ValidateTypeAlias(current.UserDefined.TypeAliasReference);
 
                         if (current.UserDefined.Struct is not null)
                         {

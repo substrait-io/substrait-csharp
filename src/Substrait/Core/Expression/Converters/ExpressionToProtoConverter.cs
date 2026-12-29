@@ -136,6 +136,11 @@ public class ExpressionToProtoConverter
 
         public override ProtoExpression Visit(ListLiteral expression, PlanToProtoConverter.ConverterContext context)
         {
+            if (context.TypeAliases is not null)
+            {
+                expression.ValidateElements(context.TypeAliases);
+            }
+
             var list = new ProtoLiteral.Types.List();
             list.Values.AddRange(expression.Values.Select(value => ToLiteral(value, context)));
             return Wrap(new() { List = list }, expression, context);
@@ -143,6 +148,11 @@ public class ExpressionToProtoConverter
 
         public override ProtoExpression Visit(MapLiteral expression, PlanToProtoConverter.ConverterContext context)
         {
+            if (context.TypeAliases is not null)
+            {
+                expression.ValidateEntries(context.TypeAliases);
+            }
+
             var map = new ProtoLiteral.Types.Map();
             map.KeyValues.AddRange(expression.Entries.Select(entry => new ProtoLiteral.Types.Map.Types.KeyValue
             {
@@ -169,6 +179,7 @@ public class ExpressionToProtoConverter
             var userDefined = new ProtoLiteral.Types.UserDefined();
             if (expression.Type is ParameterizedType.AliasReference alias)
             {
+                context.ValidateTypeAlias(alias.Anchor);
                 userDefined.TypeAliasReference = alias.Anchor;
             }
             else
