@@ -117,6 +117,9 @@ collections.
 | Out-of-range parameter | `ArgumentOutOfRangeException` | `SerializationException` naming the path |
 | Alias anchor not in the plan's `type_aliases` (plan import only) | `ArgumentException` | `SerializationException` naming the path |
 
+For dynamic parameter bindings, plan import reports undeclared alias references
+as `SerializationException` even at the root, such as the type of a typed null.
+
 ## Boundaries
 
 - `ProtoToPlanConverter` retains `Plan.type_aliases` as `PlanMetadata.TypeAliases`
