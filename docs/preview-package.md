@@ -30,7 +30,7 @@ preview releases may contain breaking API changes.
   runtime or a self-contained application's bundled runtime. .NET Framework is
   not affected by this advisory.
 - Runtime dependency minimums include Google.Protobuf 3.36.2 and YamlDotNet
-  18.1.0. The YAML collection adapter forwards the root deserializer required
+  18.1.2. The YAML collection adapter forwards the root deserializer required
   by YamlDotNet's updated interface while retaining nested read-only
   collections, polymorphic arguments, and aliases.
 - Product-specific integrations, schemas, and test assets remain outside the
