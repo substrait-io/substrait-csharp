@@ -170,7 +170,7 @@ $expectedDependencyGroups = [ordered]@{
         'Substrait.Net.Antlr' = '0.107.0'
         'Substrait.Net.Extensions' = '0.107.0'
         'Substrait.Net.Protobuf' = '0.107.0'
-        'YamlDotNet' = '18.1.0'
+        'YamlDotNet' = '18.1.2'
     }
     'net8.0' = [ordered]@{
         'Antlr4.Runtime.Standard' = '4.13.1'
@@ -178,7 +178,7 @@ $expectedDependencyGroups = [ordered]@{
         'Substrait.Net.Antlr' = '0.107.0'
         'Substrait.Net.Extensions' = '0.107.0'
         'Substrait.Net.Protobuf' = '0.107.0'
-        'YamlDotNet' = '18.1.0'
+        'YamlDotNet' = '18.1.2'
     }
     '.NETStandard2.0' = [ordered]@{
         'Antlr4.Runtime.Standard' = '4.13.1'
@@ -190,7 +190,7 @@ $expectedDependencyGroups = [ordered]@{
         'Microsoft.Bcl.HashCode' = '6.0.0'
         'System.Collections.Immutable' = '10.0.14'
         'System.Memory' = '4.6.3'
-        'YamlDotNet' = '18.1.0'
+        'YamlDotNet' = '18.1.2'
     }
 }
 $dependencyGroups = @($metadata.dependencies.group)
